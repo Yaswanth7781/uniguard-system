@@ -1,0 +1,222 @@
+UniGuard AI Project Architecture and File-Level Explanation
+============================================================
+
+This document explains the full architecture, file usage, and operational flow of the UniGuard AI repository.
+
+Repository Structure
+--------------------
+- README.md
+- UniGuard-AI-Backend/
+- UniGuard-AI-Frontend/
+
+The application is a full-stack system with a Python FastAPI backend and a React + Vite frontend.
+
+High-Level Architecture
+-----------------------
+1. Frontend UI
+   - Role selection: Student, Faculty, Admin
+   - Admin PDF upload for policy ingestion
+   - Chat interface for policy questions
+   - Displays AI response, citations, workflow steps, confidence, and review flags
+
+2. Backend API
+   - `POST /auth/login` for admin login and JWT token generation
+   - `POST /documents/upload` for PDF ingestion into the vector store
+   - `GET /documents/list` for listing uploaded documents
+   - `DELETE /documents/{filename}` for document removal
+   - `POST /ai/chat` for multi-agent compliance chat responses
+   - `GET /health` as a health check endpoint
+
+3. Vector Store
+   - Uses Pinecone if configured by environment variables
+   - Otherwise uses local ChromaDB persistent storage
+   - Stores embedded PDF text chunks and metadata for semantic search
+
+4. Multi-Agent Workflow
+   - Agent 0: Linguistics translator for slang and multilingual input
+   - Agent 1: Query intent classifier
+   - Agent 2: RAG semantic retrieval from vector database
+   - Agent 3: Compliance and risk analysis
+   - Agent 4: Role-based answer summarizer
+
+5. Audit Logging
+   - Every chat query is logged to SQLite
+   - Records role, query, intent, risk level, confidence, decision, and review flag
+
+Backend Files and Use Cases
+---------------------------
+
+`UniGuard-AI-Backend/app/main.py`
+- Entry point for the FastAPI backend
+- Sets thread-related environment variables
+- Initializes SQLite audit database at startup
+- Configures CORS for frontend integration
+- Registers the API routers for health, auth, documents, and chat
+
+`UniGuard-AI-Backend/app/api/routes/auth.py`
+- Defines `/auth/login`
+- Accepts a PIN and compares it to `ADMIN_PIN`
+- Creates and returns a JWT using `app.core.security`
+
+`UniGuard-AI-Backend/app/api/routes/documents.py`
+- Defines document management endpoints
+- `POST /documents/upload` requires admin token and processes PDF ingestion
+- `GET /documents/list` returns active uploaded filenames
+- `DELETE /documents/{filename}` removes a document from the vector store
+
+`UniGuard-AI-Backend/app/api/routes/chat.py`
+- Defines `/ai/chat`
+- Accepts `ChatRequest` with `prompt`, `history`, and `role`
+- Calls `execute_policy_workflow()` to return typed response data
+
+`UniGuard-AI-Backend/app/api/routes/health.py`
+- Defines `/health`
+- Returns a simple status object confirming the backend is alive
+
+Backend Core Configuration and Security
+---------------------------------------
+
+`UniGuard-AI-Backend/app/core/config.py`
+- Loads environment variables from `.env`
+- Exposes:
+  - `GROQ_API_KEY`
+  - `GROQ_MODEL`
+  - `GROQ_BASE_URL`
+  - `ADMIN_PIN`
+
+`UniGuard-AI-Backend/app/core/security.py`
+- Creates and verifies JWT access tokens
+- Uses HS256 signing with a secret key
+- `verify_token()` protects admin-only endpoints
+
+Backend Models
+--------------
+
+`UniGuard-AI-Backend/app/models/request_models.py`
+- `ChatMessage`: single message in chat history
+- `ChatRequest`: payload for `/ai/chat`
+
+`UniGuard-AI-Backend/app/models/response_models.py`
+- `ChatCitation`: metadata for matched source chunks
+- `ChatResponse`: full response returned to frontend
+- `HealthResponse`: health check schema
+
+`UniGuard-AI-Backend/app/models/audit_models.py`
+- SQLAlchemy ORM model `AuditLog`
+- Stores timestamp, role, query, intent, risk, confidence, summary, and review flag
+
+Backend Services
+----------------
+
+`UniGuard-AI-Backend/app/services/document_service.py`
+- Handles PDF ingestion workflow
+- Reads uploaded PDF bytes
+- Extracts text with PyMuPDF
+- Splits text into chunks with LangChain text splitter
+- Attaches metadata for each chunk
+- Optionally uploads original PDF to AWS S3
+- Sends chunks to vector store for indexing
+
+`UniGuard-AI-Backend/app/services/vector_store.py`
+- Manages embeddings and persistent storage
+- Chooses Pinecone or local ChromaDB based on configuration
+- Provides functions to add texts, search with metadata, list documents, and delete documents
+- Supports embedding text and querying top similar chunks
+
+`UniGuard-AI-Backend/app/services/aws_service.py`
+- Uploads PDF content to AWS S3 bucket as backup
+- Uses AWS credentials from environment variables
+- Returns S3 URL on success
+
+`UniGuard-AI-Backend/app/services/audit_service.py`
+- Initializes SQLite or external database
+- Creates audit log tables
+- Writes completed workflow records to persistent storage
+
+`UniGuard-AI-Backend/app/services/llm_service.py`
+- Sends prompts to the Groq LLM API
+- Retrieves relevant vector search context first
+- Builds prompt with system context and history
+- Returns assistant content and metadata
+
+`UniGuard-AI-Backend/app/services/workflow_service.py`
+- Implements the multi-agent policy workflow
+- Agent 0: normalizes query language for retrieval
+- Agent 1: classifies intent into category and priority via JSON output
+- Agent 2: searches vector store and filters by similarity threshold
+- Agent 3: analyzes risk and determines review flag
+- Agent 4: generates role-specific final answer
+- Logs the completed workflow to the audit database
+
+`UniGuard-AI-Backend/test_groq.py`
+- Simple script to test the Groq API key
+- Not part of normal app runtime
+
+Frontend Files and Use Cases
+---------------------------
+
+`UniGuard-AI-Frontend/src/App.jsx`
+- Main React app component
+- Controls overall app state: readiness, role, mobile menu
+- Renders `Sidebar` and `ChatArea`
+
+`UniGuard-AI-Frontend/src/services/api.js`
+- Encapsulates backend HTTP requests
+- Endpoints:
+  - `loginAdmin(pin)`
+  - `uploadPDF(file, token)`
+  - `fetchDocuments()`
+  - `deleteDocument(filename, token)`
+  - `chatWithAI(message, history, role)`
+
+`UniGuard-AI-Frontend/src/components/Sidebar.jsx`
+- Displays role selector
+- Prompts for admin PIN when Admin is selected
+- Allows PDF upload when Admin is authenticated
+- Lists uploaded documents and enables deletion
+
+`UniGuard-AI-Frontend/src/components/ChatArea.jsx`
+- Chat interface for user queries
+- Builds conversation history
+- Shows animated loading text through pipeline stages
+- Displays AI responses, citations, workflow steps, confidence, and review flags
+
+How the Full System Works
+-------------------------
+
+Document Ingestion Flow:
+1. Admin logs in with PIN
+2. Admin uploads PDF(s)
+3. Backend extracts text, splits into chunks, stores embeddings
+4. Vector store becomes searchable policy knowledge base
+
+Chat Query Flow:
+1. User sends prompt to `/ai/chat`
+2. Backend runs the workflow in `workflow_service.execute_policy_workflow()`
+3. Agents execute sequentially:
+   - Agent 0: normalize input
+   - Agent 1: classify intent
+   - Agent 2: retrieve relevant policy chunks
+   - Agent 3: assess compliance risk
+   - Agent 4: summarize role-specific answer
+4. Backend logs audit data
+5. Frontend renders final answer with metadata
+
+Important Technical Details
+---------------------------
+- Pinecone is optional; local ChromaDB is fallback
+- Embedding function is from ChromaDB default embedding
+- Admin-only operations are protected with JWT auth
+- The backend uses sleep delays to reduce rapid Groq API calls
+- The workflow enforces context starvation to reduce hallucination
+- The summarizer is instructed not to answer if no valid context is found
+- Audit logs record every query for review
+
+Summary
+-------
+This project is a full-stack compliance assistant with:
+- a FastAPI backend for document ingestion, vector search, AI reasoning, and audit logging
+- a React frontend for admin management and role-based chat
+- a multi-agent pipeline to classify intent, retrieve policies, analyze risk, and generate safe answers
+
+If you need a version in Markdown or a shorter architecture diagram file, let me know.
